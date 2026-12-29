@@ -1,0 +1,98 @@
+name: Profile stats
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 2 * * *'
+  push:
+    paths: ['.github/**']
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Draw activity chart
+        shell: python
+        run: |
+          import os,json,math,datetime,collections,html,urllib.request
+          user='walidteh05'
+          def get(path):
+              req=urllib.request.Request('https://api.github.com/'+path,headers={'Authorization':'Bearer '+os.environ['GH_TOKEN']})
+              with urllib.request.urlopen(req,timeout=30) as r:
+                  return json.load(r)
+          repos=[]
+          langs=collections.Counter()
+          if __name__=='__main__':
+              page=1
+              while True:
+                  batch=get(f'users/{user}/repos?type=owner&per_page=100&page={page}')
+                  repos.extend(r for r in batch if not r['fork'] and not r['private'] and r['name'].lower()!=user)
+                  if len(batch)<100: break
+                  page+=1
+              for r in repos:
+                  langs.update(get('repos/'+r['full_name']+'/languages'))
+          def draw(items,metrics,title):
+              mint='#43e6bd'
+              s=['<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="584" viewBox="0 0 1000 584"><rect width="1000" height="584" fill="#030509"/>']
+              def text(x,y,t,size=18,c='#f3f5fb',a='start'):
+                  s.append(f'<text x="{x}" y="{y}" font-family="sans-serif" font-size="{size}" fill="{c}" text-anchor="{a}">{html.escape(str(t))}</text>')
+              def bar(x,y,w,h,c):
+                  s.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="3" fill="{c}"/>')
+              for x,y,w,h in [(12,12,480,422),(508,12,480,422),(12,450,976,122)]:
+                  s.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" stroke="#c9d2db" stroke-width="2" fill="#0c0d13"/>')
+              text(38,55,'Language radar',21,mint)
+              text(536,55,'Top languages',21,mint)
+              text(38,410,'Code bytes · square-root scale',16)
+              text(536,410,title,16)
+              s.append('<path d="M252 104V336M136 220H368" stroke="#303440"/>')
+              def diamond(r,color,fill='none'):
+                  points=[(252+x*v,220+y*v) for (x,y),v in zip([(0,-1),(1,0),(0,1),(-1,0)],r)]
+                  coords=' '.join(f'{x},{y}' for x,y in points)
+                  s.append(f'<polygon points="{coords}" stroke="{color}" stroke-width="2" fill="{fill}" fill-opacity=".28"/>')
+                  return points
+              for d in range(29,117,29): diamond([d]*4,'#242834')
+              peak=max([v for n,v in items]+[1])
+              pts=diamond([116*math.sqrt(v/peak) for n,v in items]+[0]*4,mint,'#00d4ae')
+              x0=536
+              bar(536,82,424,10,'#303340')
+              for i,(n,v) in enumerate(items):
+                  x,y=pts[i]
+                  s.append(f'<circle cx="{x}" cy="{y}" r="5" fill="{mint}"/>')
+                  a,b=[(252,92),(426,226),(252,362),(77,226)][i]
+                  text(a,b,n if len(n)<=10 else n[:9]+'…',17,'white','middle')
+                  color=['#ff623e','#aa63ff','#649eff','#f370b9'][i]
+                  bar(x0,82,4.24*v,10,color)
+                  x0+=4.24*v
+                  y=143+i*67
+                  bar(536,y-13,13,13,color)
+                  text(563,y,n)
+                  text(960,y,f'{v:.1f}%',18,mint,'end')
+                  bar(536,y+15,424,6,'#262631')
+                  bar(536,y+15,424*v/peak,6,color)
+              if not items: text(536,190,'No public language data')
+              for i,(n,v) in enumerate(metrics):
+                  x=39+i*244
+                  if i: bar(x-26,475,2,72,'#292c36')
+                  text(x,495,n,18)
+                  text(x,546,v,32,mint)
+              os.makedirs('assets',exist_ok=True)
+              open('assets/activity.svg','w').write(''.join(s)+'</svg>')
+          if __name__=="__main__":
+              query='query { user(login:"walidteh05") { contributionsCollection { totalCommitContributions totalPullRequestContributions } } }'
+              request=urllib.request.Request('https://api.github.com/graphql',data=json.dumps({'query':query}).encode(),headers={'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Content-Type':'application/json'})
+              try:
+                  with urllib.request.urlopen(request,timeout=30) as response:
+                      stats=json.load(response)['data']['user']['contributionsCollection']
+              except (OSError,ValueError,KeyError,TypeError):
+                  print('::warning::Contribution data unavailable')
+                  stats={}
+              draw([(n,100*v/sum(langs.values())) for n,v in langs.most_common(4)],
+                   [('Public projects',len(repos)),('Commits · 1 year',stats.get('totalCommitContributions','—')),('PRs · 1 year',stats.get('totalPullRequestContributions','—')),('Stars received',sum(r['stargazers_count'] for r in repos))],'Updated '+str(datetime.date.today()))
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add assets/activity.svg
+          git diff --cached --quiet || (git commit -m 'Refresh public profile stats' && git push)
